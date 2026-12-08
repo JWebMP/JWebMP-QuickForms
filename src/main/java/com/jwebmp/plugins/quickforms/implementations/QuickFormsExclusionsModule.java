@@ -1,19 +1,17 @@
 package com.jwebmp.plugins.quickforms.implementations;
 
-import com.guicedee.guicedinjection.interfaces.IGuiceScanModuleExclusions;
-
+import com.guicedee.client.services.config.IGuiceScanModuleExclusions;
 import jakarta.validation.constraints.NotNull;
-import java.util.HashSet;
+
 import java.util.Set;
 
-public class QuickFormsExclusionsModule
-		implements IGuiceScanModuleExclusions<QuickFormsExclusionsModule>
-{
-	@Override
-	public @NotNull Set<String> excludeModules()
-	{
-		Set<String> strings = new HashSet<>();
-		strings.add("com.jwebmp.plugins.quickforms");
-		return strings;
-	}
+/**
+ * Keeps the QuickForms and QuickForms Annotations modules out of the classpath scan; neither holds scannable
+ * components, the annotations are read reflectively from the user's own classes.
+ */
+public class QuickFormsExclusionsModule implements IGuiceScanModuleExclusions<QuickFormsExclusionsModule> {
+    @Override
+    public @NotNull Set<String> excludeModules() {
+        return Set.of("com.jwebmp.plugins.quickforms", "com.jwebmp.plugins.quickforms.annotations");
+    }
 }

@@ -1,451 +1,427 @@
 package com.jwebmp.plugins.quickforms;
 
-import com.fasterxml.jackson.annotation.JsonIdentityReference;
-import com.google.common.base.Strings;
-import com.guicedee.guicedinjection.interfaces.IDefaultService;
-
 import com.jwebmp.core.base.html.DivSimple;
-import com.jwebmp.core.base.html.Form;
-import com.jwebmp.core.base.html.Input;
 import com.jwebmp.core.base.html.interfaces.GlobalChildren;
 import com.jwebmp.core.base.html.interfaces.children.FormChildren;
 import com.jwebmp.core.base.interfaces.IComponentHierarchyBase;
-import com.jwebmp.core.plugins.PluginInformation;
-import com.jwebmp.core.plugins.PluginStatus;
-import com.jwebmp.plugins.quickforms.annotations.*;
+import com.jwebmp.plugins.bootstrap.forms.BSForm;
+import com.jwebmp.plugins.quickforms.annotations.WebFormEndRow;
+import com.jwebmp.plugins.quickforms.annotations.WebFormStartRow;
+import com.jwebmp.plugins.quickforms.annotations.formtypes.WebForm;
+import com.jwebmp.plugins.quickforms.annotations.formtypes.WebFormGroup;
 import com.jwebmp.plugins.quickforms.annotations.states.WebField;
 import com.jwebmp.plugins.quickforms.annotations.states.WebIgnore;
+import com.jwebmp.plugins.quickforms.annotations.wizard.WizardForm;
 import com.jwebmp.plugins.quickforms.services.IAnnotationFieldHandler;
-import com.jwebmp.plugins.quickforms.services.IFormFieldWrapperEnd;
-import com.jwebmp.plugins.quickforms.services.IFormFieldWrapperStart;
-import jakarta.validation.constraints.NotNull;
-import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.reflect.FieldUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.*;
-import java.util.logging.Level;
-import java.util.logging.Logger;
-
-import static com.guicedee.services.jsonrepresentation.json.StaticStrings.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.regex.Pattern;
 
 /**
- * Implementation Base for a Quick Form
+ * Generates a Bootstrap 5 / Angular template-driven form from an annotated object.
+ * <p>
+ * The form is a JWebMP Bootstrap {@link BSForm} (an AngularForms {@code AngularForm}); every annotated field becomes a
+ * {@code BSFormGroup} holding a bound control. Controls are bound with {@code [(ngModel)]="model.field"} where the
+ * model name defaults to the decapitalised simple class name of the object and can be changed with
+ * {@link #setModelName(String)}. The host Angular component declares that model; {@link #renderModelDeclaration()}
+ * produces a TypeScript field initialised from the current values of the object.
+ * <p>
+ * Fields are processed superclass first, in declaration order. Static, transient and synthetic fields and fields marked
+ * with {@code @WebIgnore} are skipped. Fields without any QuickForms annotation are skipped unless
+ * {@link #setRenderDefaults(boolean)} is enabled, in which case a control is chosen from the Java type. Unsupported
+ * field types, unsupported annotations and invalid constraints fail the build with an exception that names the field
+ * instead of being logged and skipped.
+ * <p>
+ * Every fluent setter returns the generic self type {@code J}. Configuration must be complete before the form is
+ * built, which happens on the first call to {@link #build()}, {@link #getForm()} or rendering.
  *
- * @param <GROUP>
+ * @param <J> the self type
  */
-@PluginInformation(pluginName = "QuickForms",
-        pluginUniqueName = "quickforms",
-        pluginDescription = "Create forms out of objects automatically using annotations,reference any plugin and create automated forms with sending",
-        pluginVersion = "1.0.0",
-        pluginDependancyUniqueIDs = "jquery",
-        pluginCategories = "forms,frameworks,ui",
-        pluginSubtitle = "Create forms out of objects automatically using annotations",
-        pluginGitUrl = "https://github.com/GedMarc/JWebMP-BSQuickForms4",
-        pluginSourceUrl = "https://github.com/GedMarc/JWebMP-BSQuickForms4",
-        pluginWikiUrl = "https://github.com/GedMarc/JWebMP-BSQuickForms4/wiki",
-        pluginOriginalHomepage = "http://www.jwebmp.com/",
-        pluginIconUrl = "",
-        pluginIconImageUrl = "",
-        pluginDownloadUrl = "https://mvnrepository.com/artifact/com.jwebmp.plugins.forms/jwebmp-quickforms",
-        pluginGroupId = "com.jwebmp.plugins.forms",
-        pluginArtifactId = "jwebmp-quickforms",
-        pluginModuleName = "com.jwebmp.plugins.quickforms",
-        pluginStatus = PluginStatus.Released,
-        pluginLastUpdatedDate = "2020/12/16"
-)
-public abstract class QuickForms<GROUP, J extends QuickForms<GROUP, J>>
-        extends DivSimple<J>
-        implements IQuickForm<GROUP>
-{
-    private static final Logger log = LogFactory.getLog("QuickForms");
+public class QuickForms<J extends QuickForms<J>> extends DivSimple<J> {
+    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*");
+    private static final Pattern FORM_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_-]*");
 
-    /**
-     * The object to work on
-     */
-    @NotNull
     private Object object;
-    /**
-     * The form that gets built
-     */
-    @NotNull
-    private Form<?> form;
-
+    private String modelName;
     private boolean readOnlyOverride;
     private boolean renderDefaults;
+    private final List<IAnnotationFieldHandler<?>> handlers = new ArrayList<>();
+
+    private BSForm<?> form;
+    private final Map<String, Object> modelDefaults = new LinkedHashMap<>();
 
     /**
-     * Implementation Base for a Quick Form
+     * Creates a form for the given annotated object.
      *
-     * @param object
+     * @param object the object whose annotated fields become form controls
      */
-    public QuickForms(Object object)
-    {
-        this();
-        this.object = object;
+    public QuickForms(Object object) {
+        setObject(object);
     }
 
     /**
-     * Implementation Base for a Quick Form
+     * For subclasses that supply the object later with {@link #setObject(Object)}.
      */
-    protected QuickForms()
-    {
-        form = new Form<>();
-    }
+    protected QuickForms() {}
 
-
-    /**
-     * Gets all fields of the given class and its parents (if any).
-     *
-     * @param cls
-     *            the {@link Class} to query
-     * @return an array of Fields (possibly empty).
-     * @throws IllegalArgumentException
-     *             if the class is {@code null}
-     * @since 3.2
-     */
-    public static List<Field> getAllFieldsList(final Class<?> cls) {
-        List<Field> allFields = new ArrayList<>();
-        Class<?> currentClass = cls;
-        while (currentClass != null) {
-            final Field[] declaredFields = currentClass.getDeclaredFields();
-            List<Field> orderedFields = new ArrayList<>();
-            Collections.addAll(orderedFields,declaredFields);
-            orderedFields.addAll(allFields);
-            allFields = orderedFields;
-            currentClass = currentClass.getSuperclass();
+    private void assertNotBuilt() {
+        if (form != null) {
+            throw new IllegalStateException("The form has already been built; configure QuickForms before rendering");
         }
-        return allFields;
-    }
-
-
-    @Override
-    public void init()
-    {
-        addDto(getDtoName(), object);
-
-        List<Field> workableFields =getAllFieldsList(object.getClass());
-
-
-        workableFields.removeIf(classField -> Modifier.isStatic(classField.getModifiers()) ||
-                Modifier.isFinal(classField.getModifiers()) ||
-                Modifier.isTransient(classField.getModifiers())
-        );
-        workableFields.removeIf(a -> a.isAnnotationPresent(WebIgnore.class));
-        IComponentHierarchyBase<GlobalChildren, ?> currentWrapper = null;
-        for (Field field : workableFields)
-        {
-            currentWrapper = fieldWork(field, currentWrapper);
-        }
-        processButtonEvents();
-        add(form);
-        super.init();
-    }
-
-    boolean setState = false;
-
-    private IComponentHierarchyBase<GlobalChildren, ?> fieldWork(Field field, IComponentHierarchyBase<GlobalChildren, ?> currentWrapper)
-    {
-        try
-        {
-            if (field.isAnnotationPresent(WebFormEndRow.class))
-            {
-                Set<IFormFieldWrapperEnd> starts = IDefaultService.loaderToSet(ServiceLoader.load(IFormFieldWrapperEnd.class));
-                for (IFormFieldWrapperEnd start : starts)
-                {
-                    start.finalizeDiv(currentWrapper, field.getAnnotation(WebFormEndRow.class));
-                    currentWrapper = null;
-                    setState = false;
-                    break;
-                }
-            }
-
-            if (field.isAnnotationPresent(WebFormStartRow.class))
-            {
-                Set<IFormFieldWrapperStart> starts = IDefaultService.loaderToSet(ServiceLoader.load(IFormFieldWrapperStart.class));
-                for (IFormFieldWrapperStart start : starts)
-                {
-                    //noinspection unchecked
-                    currentWrapper = (IComponentHierarchyBase<GlobalChildren, ?>) start.createWrapper(field.getAnnotation(WebFormStartRow.class));
-                    setState = true;
-                    break;
-                }
-            }
-
-            IComponentHierarchyBase<?, ?> groupContent = (IComponentHierarchyBase<?, ?>) processField(field, null);
-            if (groupContent == null)
-            {
-                if (isRenderDefaults())
-                {
-                    processDefaults(field, null);
-                }
-            } else
-            {
-
-                if (field.isAnnotationPresent(WebField.class))
-                {
-                    WebField wf = field.getAnnotation(WebField.class);
-                    if (!Strings.isNullOrEmpty(wf.classes()))
-                    {
-                        groupContent.addClass(wf.classes());
-                    }
-                    if (!Strings.isNullOrEmpty(wf.style()))
-                    {
-                        groupContent.asAttributeBase().addStyle(wf.style());
-                    }
-                }
-
-                if (setState && currentWrapper != null)
-                {
-                    currentWrapper.add(groupContent);
-                    if (!form.getChildren().contains(currentWrapper))
-                        form.add((FormChildren) currentWrapper);
-                } else
-                {
-                    form.add((FormChildren) groupContent);
-                }
-            }
-        } catch (Throwable T)
-        {
-            log.log(Level.WARNING, "Cannot generate field " + field, T);
-        }
-        return currentWrapper;
     }
 
     /**
-     * Returns the DTO name associated with this form (for sending back to the server)
-     *
-     * @return
+     * @return the object the form is generated from
      */
-    public String getDtoName()
-    {
-        return getObject().getClass()
-                .getCanonicalName()
-                .replace(CHAR_DOT, CHAR_UNDERSCORE);
-    }
-
-    /**
-     * Returns the assigned object
-     *
-     * @return
-     */
-    @NotNull
-    public Object getObject()
-    {
+    public Object getObject() {
         return object;
     }
 
     /**
-     * If this form must process all fields with defaults, except for those marked @WebIgnore
+     * Sets the object the form is generated from.
      *
-     * @return
-     */
-    public boolean isRenderDefaults()
-    {
-        return renderDefaults;
-    }
-
-    /**
-     * if this form must process all fields with defaults, except for those marked @WebIgnore
-     *
-     * @param renderDefaults
-     * @return
+     * @param object the object, never {@code null}
+     * @return this
+     * @throws IllegalArgumentException if the object is {@code null}
+     * @throws IllegalStateException    if the form has already been built
      */
     @SuppressWarnings("unchecked")
-    @NotNull
-    public J setRenderDefaults(boolean renderDefaults)
-    {
-        this.renderDefaults = renderDefaults;
-        return (J) this;
-    }
-
-
-    /**
-     * API implementation for when annotations are ignored and field types are used
-     *
-     * @param field        The field working on
-     * @param groupContent The group content may be null
-     */
-    @SuppressWarnings("SameParameterValue")
-    public abstract void processDefaults(Field field, GROUP groupContent);
-
-    @SuppressWarnings("unchecked")
-    private IAnnotationFieldHandler<?, ?> findAnnotationClass(Annotation annotation)
-    {
-        @SuppressWarnings("rawtypes")
-        Set<IAnnotationFieldHandler> iAnnotationFieldHandlers = IDefaultService.loaderToSet(ServiceLoader.load(IAnnotationFieldHandler.class));
-        for (IAnnotationFieldHandler<Annotation, ?> annotationFieldHandler : iAnnotationFieldHandlers)
-        {
-            if (annotationFieldHandler.appliedAnnotation().annotationType().equals(annotation.annotationType()))
-                return annotationFieldHandler;
+    public J setObject(Object object) {
+        assertNotBuilt();
+        if (object == null) {
+            throw new IllegalArgumentException("QuickForms requires an object to build a form from");
         }
-        return null;
-    }
-
-    @SuppressWarnings({"SameParameterValue", "unchecked"})
-    public GROUP processField(Field field, GROUP groupContent)
-    {
-        for (Annotation declaredAnnotation : field.getDeclaredAnnotations())
-        {
-            @SuppressWarnings("rawtypes")
-            IAnnotationFieldHandler annot = findAnnotationClass(declaredAnnotation);
-            if (annot != null)
-            {
-                groupContent = (GROUP) annot.buildField(this, field, declaredAnnotation, (IComponentHierarchyBase<?, ?>) groupContent);
-                break;
-            }
-        }
-        configureReadOnly(groupContent, field);
-        return groupContent;
-    }
-
-    public void processButtonEvents()
-    {
-        Field[] fields = getObject().getClass()
-                .getDeclaredFields();
-        for (Field field : fields)
-        {
-            if (field.isAnnotationPresent(SubmitButtonField.class))
-            {
-                SubmitButtonField lf = field.getDeclaredAnnotation(SubmitButtonField.class);
-                buildSubmitButton(field, lf, null);
-            } else if (field.isAnnotationPresent(CancelButtonField.class))
-            {
-                CancelButtonField lf = field.getDeclaredAnnotation(CancelButtonField.class);
-                buildCancelButton(field, lf, null);
-            } else if (field.isAnnotationPresent(ResetButtonField.class))
-            {
-                ResetButtonField lf = field.getDeclaredAnnotation(ResetButtonField.class);
-                buildResetButton(field, lf, null);
-            }
-        }
-    }
-
-    /**
-     * Sets the given field read only if overridden or specified.
-     *
-     * @param group
-     * @param field
-     */
-    public abstract void configureReadOnly(GROUP group, Field field);
-
-    /**
-     * Sets the object to process
-     *
-     * @param object
-     * @return
-     */
-    @SuppressWarnings("unchecked")
-    @NotNull
-    public J setObject(Object object)
-    {
         this.object = object;
         return (J) this;
     }
 
     /**
-     * If this form is overriding all values to be read only
-     *
-     * @return
+     * @return the Angular model name controls are bound under; the decapitalised simple class name unless set
      */
-    public boolean isReadOnlyOverride()
-    {
+    public String getModelName() {
+        if (modelName != null) {
+            return modelName;
+        }
+        if (object == null) {
+            throw new IllegalStateException("The model name is derived from the object, which has not been set");
+        }
+        String simple = object.getClass().getSimpleName();
+        if (simple.isEmpty() || !IDENTIFIER.matcher(simple).matches()) {
+            return "model";
+        }
+        return Character.toLowerCase(simple.charAt(0)) + simple.substring(1);
+    }
+
+    /**
+     * Sets the Angular model name controls are bound under, e.g. {@code customer} gives
+     * {@code [(ngModel)]="customer.name"}.
+     *
+     * @param modelName a TypeScript identifier
+     * @return this
+     * @throws IllegalArgumentException if the name is not an identifier
+     * @throws IllegalStateException    if the form has already been built
+     */
+    @SuppressWarnings("unchecked")
+    public J setModelName(String modelName) {
+        assertNotBuilt();
+        if (modelName == null || !IDENTIFIER.matcher(modelName).matches()) {
+            throw new IllegalArgumentException("The model name must be an identifier, was: " + modelName);
+        }
+        this.modelName = modelName;
+        return (J) this;
+    }
+
+    /**
+     * @return true when every control is rendered read only unless the field is marked {@code @WebEditable}
+     */
+    public boolean isReadOnlyOverride() {
         return readOnlyOverride;
     }
 
     /**
-     * If this form is overriding all values to be read only
+     * Renders every control read only (checkboxes, switches and selects are disabled) except fields marked
+     * {@code @WebEditable}.
      *
-     * @param readOnlyOverride
-     * @return
+     * @param readOnlyOverride true to make the form read only
+     * @return this
      */
     @SuppressWarnings("unchecked")
-    @NotNull
-    public J setReadOnlyOverride(boolean readOnlyOverride)
-    {
+    public J setReadOnlyOverride(boolean readOnlyOverride) {
+        assertNotBuilt();
         this.readOnlyOverride = readOnlyOverride;
         return (J) this;
     }
 
     /**
-     * Sets the value of the field to the input
+     * @return true when fields without a QuickForms annotation are rendered from their Java type
+     */
+    public boolean isRenderDefaults() {
+        return renderDefaults;
+    }
+
+    /**
+     * Renders fields without a QuickForms annotation with a control chosen from their Java type (text, number,
+     * checkbox, select, date, date time or time). Fields of any other type fail the build; mark them
+     * {@code @WebIgnore}.
      *
-     * @param field
-     * @param input
+     * @param renderDefaults true to render un-annotated fields
+     * @return this
      */
     @SuppressWarnings("unchecked")
-    @NotNull
-    public J setValue(Field field, Input<?, ?> input)
-    {
-        try
-        {
-            String mName = (field.getType() == boolean.class ? "is" : "get") + StringUtils.capitalize(field.getName());
-            try
-            {
-                Method method = getObject().getClass().getMethod(mName);
-                Object value = method.invoke(getObject());
-                if (value != null)
-                    input.setValue(value.toString());
-            } catch (NoSuchMethodException | InvocationTargetException e)
-            {
-                e.printStackTrace();
-            }
-        } catch (IllegalAccessException e)
-        {
-            QuickForms.log.log(Level.WARNING, "Unable to access field : " + field.getName() + " in " + getObject().getClass(), e);
+    public J setRenderDefaults(boolean renderDefaults) {
+        assertNotBuilt();
+        this.renderDefaults = renderDefaults;
+        return (J) this;
+    }
+
+    /**
+     * Registers a handler for one annotation type on this form only. Handlers registered here are consulted before
+     * the {@link ServiceLoader} discovered ones and before the built-in rendering.
+     *
+     * @param handler the handler
+     * @return this
+     */
+    @SuppressWarnings("unchecked")
+    public J addFieldHandler(IAnnotationFieldHandler<?> handler) {
+        assertNotBuilt();
+        if (handler == null || handler.annotationType() == null) {
+            throw new IllegalArgumentException("A field handler and its annotation type are required");
         }
+        handlers.add(handler);
         return (J) this;
     }
 
     /**
-     * Returns the binding name given to a field variable
-     *
-     * @param field The field name to return
-     * @return The generated ID
+     * @return the Bootstrap form, built on first access
      */
-    @NotNull
-    public String getFieldVariableName(Field field)
-    {
-        return getDtoName() + STRING_DOT + field.getName();
+    public BSForm<?> getForm() {
+        return build();
     }
 
     /**
-     * The form that gets built
+     * The values of the object's rendered fields by field name, as JSON-compatible values (strings, numbers,
+     * booleans, lists of strings).
      *
-     * @return
+     * @return an unmodifiable view, built on first access
      */
-    public Form<?> getForm()
-    {
-        return form;
+    public Map<String, Object> getModelDefaults() {
+        build();
+        return Collections.unmodifiableMap(modelDefaults);
     }
 
     /**
-     * The form that gets built
+     * Renders the TypeScript field declaration for the Angular component hosting the form, initialised from the
+     * current values of the object, e.g. {@code customer = {"name":"Ann","age":3};}.
      *
-     * @param form
-     * @return
+     * @return the declaration
      */
-    @SuppressWarnings("unchecked")
-    @NotNull
-    public J setForm(Form<?> form)
-    {
-        this.form = form;
-        return (J) this;
+    public String renderModelDeclaration() {
+        build();
+        return getModelName() + " = " + JsonLiterals.render(modelDefaults) + ";";
+    }
+
+    /**
+     * Builds the form from the object. Safe to call repeatedly; the form is built once.
+     *
+     * @return the built form
+     * @throws IllegalStateException         if there is no object, a row is unbalanced, annotations conflict, or the
+     *                                       object has nothing to render
+     * @throws IllegalArgumentException      for an invalid constraint (negative or inverted length/range, invalid
+     *                                       regular expression, invalid form name)
+     * @throws UnsupportedOperationException for an unsupported field type or annotation
+     */
+    public BSForm<?> build() {
+        if (form != null) {
+            return form;
+        }
+        if (object == null) {
+            throw new IllegalStateException("QuickForms has no object to build a form from");
+        }
+        Class<?> type = object.getClass();
+        rejectUnsupportedTypeAnnotations(type);
+
+        WebForm webForm = type.getAnnotation(WebForm.class);
+        String formId = webForm != null ? webForm.name() : defaultFormId(type);
+        if (!FORM_ID.matcher(formId).matches()) {
+            throw new IllegalArgumentException("@WebForm name on " + type.getName()
+                    + " must start with a letter and contain only letters, digits, '_' or '-', was: '" + formId + "'");
+        }
+        if (formId.equals(getModelName())) {
+            throw new IllegalStateException("The form id '" + formId + "' equals the model name; both are Angular"
+                    + " template names and the form reference would shadow the model. Use setModelName(...) or a"
+                    + " different @WebForm name.");
+        }
+        BSForm<?> built = new BSForm<>(formId, null);
+        if (webForm != null) {
+            if (!webForm.classes().isBlank()) {
+                built.addClass(webForm.classes());
+            }
+            if (!webForm.style().isBlank()) {
+                built.asAttributeBase().addStyle(webForm.style());
+            }
+            if (webForm.inline()) {
+                built.addClass("row row-cols-lg-auto g-3 align-items-center");
+            }
+        }
+
+        FieldRenderer renderer = new FieldRenderer(this, built, formId, webForm != null && webForm.inline());
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        List<FormChildren> buttons = new ArrayList<>();
+        DivSimple<?> row = null;
+        int rendered = 0;
+
+        for (Field field : allFields(type)) {
+            if (isSkipped(field)) {
+                continue;
+            }
+            boolean endsRow = field.isAnnotationPresent(WebFormEndRow.class);
+            WebFormStartRow startsRow = field.getAnnotation(WebFormStartRow.class);
+            if (endsRow && row == null && startsRow == null) {
+                throw new IllegalStateException("@WebFormEndRow on " + describe(field) + " has no open row; mark the"
+                        + " first field of the row with @WebFormStartRow");
+            }
+
+            Rendered result = renderer.render(field, findHandler(field), allowDefaults());
+            if (result == null) {
+                if (endsRow || startsRow != null) {
+                    throw new IllegalStateException("@WebFormStartRow/@WebFormEndRow on " + describe(field)
+                            + " requires the field to be rendered");
+                }
+                continue;
+            }
+            rendered++;
+            if (result.button()) {
+                buttons.add((FormChildren) result.component());
+                continue;
+            }
+            if (startsRow != null) {
+                row = renderer.newRow(startsRow);
+                built.add((FormChildren) row);
+            }
+            applyWebField(field, result.component());
+            if (row != null) {
+                renderer.markAsColumn(result.component());
+                row.add((GlobalChildren) result.component());
+            } else {
+                built.add((FormChildren) result.component());
+            }
+            if (endsRow) {
+                row = null;
+            }
+            if (result.modelName() != null) {
+                defaults.putAll(renderer.modelDefault(object, field, result));
+            }
+        }
+        if (rendered == 0) {
+            throw new IllegalStateException(type.getName() + " has no renderable fields; annotate fields with the"
+                    + " QuickForms annotations or enable setRenderDefaults(true)");
+        }
+        for (FormChildren button : buttons) {
+            built.add(button);
+        }
+        modelDefaults.putAll(defaults);
+        this.form = built;
+        return built;
+    }
+
+    private boolean allowDefaults() {
+        return renderDefaults;
+    }
+
+    private static void applyWebField(Field field, IComponentHierarchyBase<?, ?> component) {
+        WebField webField = field.getAnnotation(WebField.class);
+        if (webField == null) {
+            return;
+        }
+        if (!webField.classes().isBlank()) {
+            component.addClass(webField.classes());
+        }
+        if (!webField.style().isBlank()) {
+            component.asAttributeBase().addStyle(webField.style());
+        }
     }
 
     @Override
-    public int hashCode()
-    {
-        return super.hashCode();
+    protected void init() {
+        if (!isInitialized()) {
+            add(build());
+        }
+        super.init();
     }
 
-    @Override
-    public boolean equals(Object o)
-    {
-        return super.equals(o);
+    private IAnnotationFieldHandler<?> findHandler(Field field) {
+        for (IAnnotationFieldHandler<?> handler : handlers) {
+            if (field.isAnnotationPresent(handler.annotationType())) {
+                return handler;
+            }
+        }
+        List<IAnnotationFieldHandler<?>> discovered = new ArrayList<>();
+        ServiceLoader.load(IAnnotationFieldHandler.class).forEach(discovered::add);
+        discovered.sort((a, b) -> a.sortOrder().compareTo(b.sortOrder()));
+        for (IAnnotationFieldHandler<?> handler : discovered) {
+            if (field.isAnnotationPresent(handler.annotationType())) {
+                return handler;
+            }
+        }
+        return null;
     }
+
+    private static void rejectUnsupportedTypeAnnotations(Class<?> type) {
+        for (Class<? extends Annotation> unsupported : List.of(WizardForm.class, WebFormGroup.class)) {
+            if (type.isAnnotationPresent(unsupported)) {
+                throw new UnsupportedOperationException("@" + unsupported.getSimpleName() + " on " + type.getName()
+                        + " is not supported by Bootstrap 5 QuickForms");
+            }
+        }
+    }
+
+    private static String defaultFormId(Class<?> type) {
+        String simple = type.getSimpleName();
+        String base = simple.isEmpty() || !IDENTIFIER.matcher(simple).matches() ? "quick" : simple;
+        return Character.toLowerCase(base.charAt(0)) + base.substring(1) + "Form";
+    }
+
+    /**
+     * Fields of the class and its superclasses, superclass fields first.
+     */
+    static List<Field> allFields(Class<?> type) {
+        List<Class<?>> chain = new ArrayList<>();
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            chain.add(0, current);
+        }
+        List<Field> fields = new ArrayList<>();
+        for (Class<?> current : chain) {
+            Collections.addAll(fields, current.getDeclaredFields());
+        }
+        return fields;
+    }
+
+    private static boolean isSkipped(Field field) {
+        int modifiers = field.getModifiers();
+        return Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic()
+                || field.isAnnotationPresent(WebIgnore.class);
+    }
+
+    static String describe(Field field) {
+        return field.getDeclaringClass().getSimpleName() + "." + field.getName();
+    }
+
+    /**
+     * Outcome of rendering one field.
+     *
+     * @param component the component to add
+     * @param modelName the model property the control is bound to, or null for non-input components
+     * @param button    true when the component is a button, which is added after all fields
+     * @param options   enum option names when the control is a select, else null
+     */
+    record Rendered(IComponentHierarchyBase<?, ?> component, String modelName, boolean button, List<String> options) {}
+
 }

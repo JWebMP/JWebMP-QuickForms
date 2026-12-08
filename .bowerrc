@@ -1,8 +1,0 @@
-{
-  "directory": "jar-resources/META-INF/resources/bower_quickforms",
-  "ignoredDependencies": [
-    "jquery",
-    "font-awesome",
-    "angular"
-  ]
-}
