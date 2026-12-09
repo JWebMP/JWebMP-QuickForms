@@ -70,6 +70,8 @@ class QuickFormsRenderingTest {
                 "[(ngModel)]=\"customerForm.fullName\"", "id=\"customerNg_fullName\"", "name=\"fullName\"",
                 "maxlength=\"40\"", "minlength=\"2\"", "placeholder=\"Full name\"", "required", "type=\"text\"");
         assertContains(markup, "type=\"email\"", "[(ngModel)]=\"customerForm.email\"");
+        // Angular only validates the address when the email attribute is present
+        assertContains(markup, " email id=\"customerNg_email\"");
         // number: bounds, decimal with explicit step
         assertContains(markup, "type=\"number\"", "max=\"120\"", "min=\"0\"", "step=\"0.25\"");
         // checkbox and Bootstrap 5 switch

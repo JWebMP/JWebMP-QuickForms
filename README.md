@@ -104,4 +104,20 @@ exported package (or an opened package). A native image needs reflection registr
 (`mvn -o install` that module first). Tests render the annotated sample through `toString`, through a served page on the
 shared testlib `BaseIntegrationTest` fixture, and cover the failure modes above.
 
-Licence: see `LICENSE` (GPL-3.0 as declared by this repository; the licence decision for release is pending).
+## Browser verification
+
+`src/test/browser/quickforms.spec.mjs` compiles the generated template with Angular's JIT compiler in Chrome (through the shared
+`testlib/browser` harness) together with the model declaration the generated component carries, and checks: every annotated field
+becomes the right Bootstrap control with the object's value, typing/toggling/selecting writes back to the model, the `required`, length,
+number-range and e-mail constraints and their `@ErrorMessages` drive the validity and the submit guard, reset restores a pristine form,
+the read-only override locks the controls, and the template fails loudly without `FormsModule`.
+
+```powershell
+mvn test -Dtest=QuickFormsBrowserFixtureTest        # writes target/browser-fixtures
+node ../../testlib/browser/run.mjs .                 # runs src/test/browser/*.spec.mjs
+```
+
+The browser check found that `@EmailField` rendered `type="email"` without Angular's `email` validator attribute, so a malformed address left the
+form valid and the submit button enabled; the attribute is now rendered.
+
+Licence: Apache-2.0, see `LICENSE` and `NOTICE`.

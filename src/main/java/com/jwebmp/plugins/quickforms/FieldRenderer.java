@@ -306,6 +306,11 @@ final class FieldRenderer {
         if (text.required()) {
             input.setRequired();
         }
+        if (input instanceof InputEmailType<?>) {
+            // type="email" alone only constrains the browser; Angular's template forms apply Validators.email through the
+            // email attribute, without which a malformed address leaves the form valid and the submit button enabled
+            input.addAttribute("email", "");
+        }
         if (!text.regex().isEmpty()) {
             input.setPattern(text.regex(), true);
         }
